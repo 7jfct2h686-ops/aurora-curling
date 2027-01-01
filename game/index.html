@@ -1,0 +1,203 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>Aurora Curling — a tiny championship on ice</title>
+<style>
+*{box-sizing:border-box}html,body{margin:0;height:100%;background:#071426;font-family:Georgia,'Times New Roman',serif;color:#eaf4ff;overflow:hidden}
+#wrap{display:flex;height:100%;align-items:stretch;justify-content:center;background:radial-gradient(1000px 600px at 50% -10%,#1d4e79,#071426 65%)}
+#side{width:270px;padding:18px 16px;display:flex;flex-direction:column;gap:12px}
+h1{font-size:30px;margin:0;line-height:1.05;letter-spacing:.5px}h1 span{color:#7fe3c3}
+.sub{font-style:italic;color:#b9d4ee;font-size:14px;line-height:1.45}
+.card{background:rgba(255,255,255,.07);border:1px solid rgba(255,255,255,.16);border-radius:14px;padding:12px}
+table{width:100%;border-collapse:collapse;font-size:15px}td,th{padding:4px 2px;text-align:center}th{color:#9fc6ea;font-weight:normal}
+.dot{display:inline-block;width:12px;height:12px;border-radius:50%;vertical-align:-1px;margin-right:6px}
+#msg{min-height:44px;font-size:15px;line-height:1.4;color:#ffe9a8}
+button{background:#123c63;color:#eaf4ff;border:1px solid #3d739f;border-radius:10px;padding:10px 12px;font:inherit;font-size:15px;cursor:pointer}
+button:hover{background:#1a4f80}button.on{background:#0e7a5f;border-color:#7fe3c3}
+.row{display:flex;gap:8px}.row button{flex:1}
+#powerWrap{height:16px;background:rgba(255,255,255,.12);border-radius:8px;overflow:hidden}
+#power{height:100%;width:0;background:linear-gradient(90deg,#7fe3c3,#ffd166,#ff6b6b)}
+label{font-size:13px;color:#b9d4ee}
+#stage{flex:1;display:flex;align-items:center;justify-content:center;min-width:0}
+canvas{height:min(100vh,980px);aspect-ratio:460/920;max-width:100%;touch-action:none;border-radius:6px;box-shadow:0 18px 60px rgba(0,0,0,.55)}
+@media(max-width:760px){#side{position:absolute;left:0;right:0;bottom:0;width:auto;z-index:2;background:rgba(7,20,38,.88);padding:8px 12px;gap:6px}
+h1,.sub,#help{display:none}canvas{height:100vh}#msg{min-height:22px;font-size:14px}.card{padding:7px}}
+</style></head><body>
+<div id="wrap">
+ <div id="side">
+  <h1>AURORA<br><span>CURLING</span></h1>
+  <div class="sub">Four ends. Four stones each. Out-draw the house robot, steal the hammer, take the aurora cup.</div>
+  <div class="card"><table>
+   <tr><th></th><th>End</th><th>Hammer</th><th>Score</th></tr>
+   <tr><td style="text-align:left"><span class="dot" style="background:#e63946"></span>You</td><td id="endNo">1 / 4</td><td id="hamYou">🔨</td><td id="scoreYou">0</td></tr>
+   <tr><td style="text-align:left"><span class="dot" style="background:#ffd166"></span>Aurora AI</td><td></td><td id="hamAI"></td><td id="scoreAI">0</td></tr>
+  </table></div>
+  <div id="msg">Drag on the ice to aim, release to throw. Or move mouse, hold SPACE for power.</div>
+  <label>Throw power</label><div id="powerWrap"><div id="power"></div></div>
+  <div class="row"><button id="curlL">↩ Curl left</button><button id="curl0" class="on">Straight</button><button id="curlR">Curl right ↪</button></div>
+  <div class="row"><button id="sweep">🧹 Sweep! (hold)</button><button id="restart">↻ New match</button></div>
+  <div class="sub" id="help">Sweeping while your stone slides makes it travel farther and curl less — watch the brush trail melt into the ice. Stones that stop short of the hog line are removed. Closest stone to the button scores; every stone beating the opponent's best adds a point.</div>
+ </div>
+ <div id="stage"><canvas id="cv" width="460" height="920"></canvas></div>
+</div>
+<script>
+"use strict";
+const cv=document.getElementById('cv'),ctx=cv.getContext('2d');
+const W=460,H=920,HOUSE={x:230,y:190},R=17,HOG=430,HACK={x:230,y:845};
+const $=id=>document.getElementById(id);
+let stones=[],trail=[],particles=[],state='aim',aim={x:230,y:190},power=0,charging=false,curl=0,sweeping=false;
+let endNo=1,score={you:0,ai:0},hammer='you',thrown={you:0,ai:0},turn='you',moving=null,shake=0,lastT=0,ended=false;
+const snd=(()=>{let ac;return f=>{try{ac=ac||new(window.AudioContext||window.webkitAudioContext)();const o=ac.createOscillator(),g=ac.createGain();o.frequency.value=f;o.type='sine';g.gain.setValueAtTime(.12,ac.currentTime);g.gain.exponentialRampToValueAtTime(.001,ac.currentTime+.18);o.connect(g).connect(ac.destination);o.start();o.stop(ac.currentTime+.2)}catch(e){}}})();
+function msg(t){$('msg').textContent=t}
+function hud(){$('endNo').textContent=Math.min(endNo,4)+' / 4';$('scoreYou').textContent=score.you;$('scoreAI').textContent=score.ai;
+ $('hamYou').textContent=hammer==='you'?'🔨':'';$('hamAI').textContent=hammer==='ai'?'🔨':'';$('power').style.width=(power*100)+'%'}
+function resetMatch(){stones=[];trail=[];endNo=1;score={you:0,ai:0};hammer='you';ended=false;startEnd()}
+function startEnd(){stones=[];trail=[];thrown={you:0,ai:0};turn=hammer==='you'?'ai':'you';state='aim';power=0;
+ msg('End '+endNo+' — '+(turn==='you'?'your throw. Aim for the button!':'Aurora AI throws first…'));hud();
+ if(turn==='ai')setTimeout(aiThrow,900)}
+function throwStone(team,tx,ty,p,c){
+ const dx=tx-HACK.x,dy=ty-HACK.y,d=Math.hypot(dx,dy)||1,sp=150+p*215;
+ const s={x:HACK.x,y:HACK.y,vx:dx/d*sp,vy:dy/d*sp,team,curl:c,spin:0,touched:false,dead:false};
+ stones.push(s);moving=s;state='slide';thrown[team]++;snd(180)}
+function aiThrow(){if(state!=='aim'||turn!=='ai'||ended)return;
+ const mine=stones.filter(s=>s.team==='ai'&&!s.dead),yours=stones.filter(s=>s.team==='you'&&!s.dead);
+ const best=a=>a.length?a.reduce((m,s)=>Math.hypot(s.x-HOUSE.x,s.y-HOUSE.y)<Math.hypot(m.x-HOUSE.x,m.y-HOUSE.y)?s:m):null;
+ const by=best(yours),bm=best(mine);let tx=HOUSE.x+(Math.random()*36-18),ty=HOUSE.y+(Math.random()*30-15),p=.52+Math.random()*.1;
+ if(by&&(!bm||Math.hypot(by.x-HOUSE.x,by.y-HOUSE.y)<Math.hypot(bm.x-HOUSE.x,bm.y-HOUSE.y))&&Math.random()<.65){
+   tx=by.x+(Math.random()*14-7);ty=by.y+8;p=.68+Math.random()*.1;msg('Aurora AI goes for the takeout!')}
+ else msg('Aurora AI slides one toward the house…');
+ throwStone('ai',tx,ty,p,(Math.random()<.5?-1:1)*.55)}
+function endTurn(){
+ // hog-line rule
+ if(moving&&!moving.touched&&moving.y>HOG-6&&moving.team){moving.dead=true;msg('Short of the hog line — stone removed.')}
+ moving=null;
+ if(thrown.you>=4&&thrown.ai>=4)return scoreEnd();
+ turn=turn==='you'?'ai':'you';state='aim';power=0;hud();
+ if(turn==='ai'){msg('Aurora AI to throw…');setTimeout(aiThrow,850)}else msg('Your throw — '+(4-thrown.you)+' stone(s) left this end.')}
+function scoreEnd(){
+ const live=stones.filter(s=>!s.dead&&Math.hypot(s.x-HOUSE.x,s.y-HOUSE.y)<118+R);
+ live.sort((a,b)=>Math.hypot(a.x-HOUSE.x,a.y-HOUSE.y)-Math.hypot(b.x-HOUSE.x,b.y-HOUSE.y));
+ let pts=0,winner=null;
+ if(live.length){winner=live[0].team;for(const s of live){if(s.team===winner)pts++;else break}}
+ if(winner){score[winner]+=pts;hammer=winner==='you'?'ai':'you';
+   msg('End '+endNo+': '+(winner==='you'?'You score ':'Aurora AI scores ')+pts+'!')}
+ else msg('End '+endNo+': blank end — no score.');
+ hud();state='between';
+ setTimeout(()=>{if(endNo>=4){ended=true;state='over';
+   msg(score.you>score.ai?'🏆 You win the Aurora Cup '+score.you+'–'+score.ai+'!':score.you<score.ai?'Aurora AI takes it '+score.ai+'–'+score.you+'. Rematch?':'A dead heat, '+score.you+'–'+score.ai+'!');snd(660)}
+  else{endNo++;startEnd()}},2400)}
+function physics(dt){
+ let any=false;
+ for(const s of stones){if(s.dead)continue;const sp=Math.hypot(s.vx,s.vy);if(sp<2){s.vx=s.vy=0;continue}any=true;
+  const isMine=s===moving&&s.team==='you';
+  let fr=(isMine&&sweeping)?26:52;                       // sweeping = less friction
+  const curlAmt=s.curl*(isMine&&sweeping?4:11)*Math.min(1,sp/220);
+  const px=-s.vy/sp,py=s.vx/sp;s.vx+=px*curlAmt*dt;s.vy+=py*curlAmt*dt;
+  const ns=Math.max(0,sp-fr*dt);s.vx*=ns/sp;s.vy*=ns/sp;s.x+=s.vx*dt;s.y+=s.vy*dt;s.spin+=sp*dt*.02;
+  if(isMine&&sweeping&&sp>30){trail.push({x:s.x+(Math.random()*30-15),y:s.y+22,a:.55});if(trail.length>260)trail.shift()}
+  if(s.x<R+14||s.x>W-R-14||s.y<24){s.dead=true;if(s===moving)msg('Out of bounds!')}
+ }
+ for(let i=0;i<stones.length;i++)for(let j=i+1;j<stones.length;j++){const a=stones[i],b=stones[j];
+  if(a.dead||b.dead)continue;const dx=b.x-a.x,dy=b.y-a.y,d=Math.hypot(dx,dy);
+  if(d>0&&d<2*R){const nx=dx/d,ny=dy/d,ov=(2*R-d)/2;a.x-=nx*ov;a.y-=ny*ov;b.x+=nx*ov;b.y+=ny*ov;
+   const rvx=b.vx-a.vx,rvy=b.vy-a.vy,vn=rvx*nx+rvy*ny;
+   if(vn<0){const imp=-vn*.94;a.vx-=imp*nx;a.vy-=imp*ny;b.vx+=imp*nx;b.vy+=imp*ny;
+    a.touched=b.touched=true;shake=Math.min(5,Math.abs(vn)/28);snd(320+Math.abs(vn));
+    for(let k=0;k<10;k++)particles.push({x:(a.x+b.x)/2,y:(a.y+b.y)/2,vx:(Math.random()-.5)*130,vy:(Math.random()-.5)*130,l:.5})}}}
+ if(state==='slide'&&!any)endTurn();
+}
+function drawStone(s){
+ ctx.save();ctx.translate(s.x,s.y);
+ ctx.fillStyle='rgba(20,50,80,.28)';ctx.beginPath();ctx.ellipse(2,5,R,R*.82,0,0,7);ctx.fill();
+ const g=ctx.createRadialGradient(-6,-7,3,0,0,R);g.addColorStop(0,'#ffffff');g.addColorStop(.55,'#cfd9e2');g.addColorStop(1,'#7d8b99');
+ ctx.fillStyle=g;ctx.beginPath();ctx.arc(0,0,R,0,7);ctx.fill();
+ ctx.strokeStyle='rgba(40,60,80,.5)';ctx.stroke();
+ ctx.rotate(s.spin);ctx.fillStyle=s.team==='you'?'#e63946':'#f4b400';
+ ctx.beginPath();ctx.arc(0,0,10.5,0,7);ctx.fill();
+ ctx.fillStyle='rgba(255,255,255,.85)';ctx.fillRect(-2.5,-13,5,9);   // handle
+ ctx.restore()}
+function draw(){
+ ctx.save();if(shake>0){ctx.translate((Math.random()-.5)*shake,(Math.random()-.5)*shake);shake*=.85}
+ const ice=ctx.createLinearGradient(0,0,0,H);ice.addColorStop(0,'#eef7ff');ice.addColorStop(.5,'#d7ecfb');ice.addColorStop(1,'#bcdcf5');
+ ctx.fillStyle=ice;ctx.fillRect(0,0,W,H);
+ ctx.strokeStyle='rgba(120,170,215,.20)';for(let i=0;i<46;i++){ctx.beginPath();const y=(i*97)%H;ctx.moveTo(0,y);ctx.bezierCurveTo(140,y+14,320,y-14,W,y+6);ctx.stroke()}
+ // aurora glow at far end
+ const ag=ctx.createRadialGradient(230,60,10,230,60,300);ag.addColorStop(0,'rgba(127,227,195,.35)');ag.addColorStop(1,'rgba(127,227,195,0)');
+ ctx.fillStyle=ag;ctx.fillRect(0,0,W,360);
+ // sheet lines
+ ctx.strokeStyle='#3d6f9e';ctx.lineWidth=3;ctx.strokeRect(14,14,W-28,H-28);
+ ctx.fillStyle='#c0392b';ctx.fillRect(14,HOG,W-28,5);                    // hog line
+ ctx.fillStyle='#3d6f9e';ctx.font='13px Georgia';ctx.fillText('HOG LINE',20,HOG-8);
+ ctx.fillRect(14,HOUSE.y-2,W-28,3);ctx.fillRect(HOUSE.x-1.5,14,3,H-28);
+ // house rings
+ const rings=[[118,'#2f6fb2'],[88,'#ffffff'],[58,'#d64550'],[28,'#ffffff'],[9,'#2f6fb2']];
+ for(const[r,c]of rings){ctx.fillStyle=c;ctx.beginPath();ctx.arc(HOUSE.x,HOUSE.y,r,0,7);ctx.fill()}
+ ctx.strokeStyle='rgba(30,70,110,.35)';ctx.lineWidth=1;
+ for(const[r]of rings){ctx.beginPath();ctx.arc(HOUSE.x,HOUSE.y,r,0,7);ctx.stroke()}
+ // hack
+ ctx.fillStyle='#33475c';ctx.fillRect(HACK.x-26,HACK.y+16,52,9);
+ // brush trail
+ for(const t of trail){ctx.fillStyle='rgba(255,255,255,'+t.a+')';ctx.beginPath();ctx.ellipse(t.x,t.y,17,6,0,0,7);ctx.fill();t.a*=.995}
+ // aim guide
+ if(state==='aim'&&turn==='you'&&!ended){
+  ctx.save();ctx.setLineDash([7,8]);ctx.strokeStyle='rgba(230,57,70,.85)';ctx.lineWidth=2.5;
+  ctx.beginPath();ctx.moveTo(HACK.x,HACK.y);
+  const bend=curl*46;ctx.quadraticCurveTo((HACK.x+aim.x)/2+bend,(HACK.y+aim.y)/2,aim.x,aim.y);ctx.stroke();
+  ctx.setLineDash([]);ctx.strokeStyle='#e63946';ctx.beginPath();ctx.arc(aim.x,aim.y,13,0,7);ctx.stroke();
+  ctx.beginPath();ctx.moveTo(aim.x-19,aim.y);ctx.lineTo(aim.x+19,aim.y);ctx.moveTo(aim.x,aim.y-19);ctx.lineTo(aim.x,aim.y+19);ctx.stroke();ctx.restore();
+  drawStone({x:HACK.x,y:HACK.y,team:'you',spin:0});
+ }
+ for(const s of stones)if(!s.dead)drawStone(s);
+ // broom while sweeping
+ if(sweeping&&moving&&moving.team==='you'){ctx.font='30px serif';ctx.fillText('🧹',moving.x+14,moving.y+6)}
+ for(const p of particles){ctx.fillStyle='rgba(255,255,255,'+p.l+')';ctx.fillRect(p.x,p.y,3,3)}
+ // score bug
+ ctx.fillStyle='rgba(7,20,38,.82)';ctx.beginPath();ctx.roundRect(14,14,196,54,10);ctx.fill();
+ ctx.fillStyle='#eaf4ff';ctx.font='bold 16px Georgia';
+ ctx.fillText('END '+Math.min(endNo,4)+'/4   🔨 '+(hammer==='you'?'YOU':'AI'),24,36);
+ ctx.font='15px Georgia';ctx.fillStyle='#ff8fa0';ctx.fillText('● You '+score.you,24,58);
+ ctx.fillStyle='#ffd166';ctx.fillText('● AI '+score.ai,112,58);
+ if(state==='over'){ctx.fillStyle='rgba(7,20,38,.55)';ctx.fillRect(0,0,W,H);
+  ctx.fillStyle='#fff';ctx.font='bold 40px Georgia';ctx.textAlign='center';
+  ctx.fillText(score.you>score.ai?'🏆 CHAMPION!':score.you<score.ai?'AI WINS':'DRAW!',230,430);
+  ctx.font='22px Georgia';ctx.fillText(score.you+' — '+score.ai,230,470);ctx.textAlign='left'}
+ ctx.restore()}
+function loop(t){const dt=Math.min(.033,(t-lastT)/1000||.016);lastT=t;
+ if(charging&&state==='aim'&&turn==='you'){power=Math.min(1,power+dt*.85);hud()}
+ physics(dt);
+ particles=particles.filter(p=>(p.l-=dt)>0);for(const p of particles){p.x+=p.vx*dt;p.y+=p.vy*dt}
+ draw();requestAnimationFrame(loop)}
+// input
+function pos(e){const r=cv.getBoundingClientRect(),t=e.touches?e.touches[0]:e;
+ return{x:(t.clientX-r.left)/r.width*W,y:(t.clientY-r.top)/r.height*H}}
+let dragStart=null;
+cv.addEventListener('pointermove',e=>{if(state==='aim'&&turn==='you'){aim=pos(e);
+ if(dragStart){power=Math.min(1,Math.hypot(aim.x-dragStart.x,aim.y-dragStart.y)/330);hud()}}});
+cv.addEventListener('pointerdown',e=>{if(state==='slide'){sweeping=true;return}
+ if(state==='aim'&&turn==='you'){dragStart=pos(e);aim=dragStart;power=0}});
+cv.addEventListener('pointerup',e=>{sweeping=false;
+ if(state==='aim'&&turn==='you'&&dragStart){const p=Math.max(.18,power);dragStart=null;
+  throwStone('you',aim.x,aim.y,p,curl);power=0;hud();msg('Stone away! Hold to sweep 🧹')}});
+addEventListener('keydown',e=>{if(e.code==='Space'){e.preventDefault();
+ if(state==='aim'&&turn==='you')charging=true;else sweeping=true}
+ if(e.key==='q'||e.key==='Q')setCurl(-1);if(e.key==='e'||e.key==='E')setCurl(1);if(e.key==='w'||e.key==='W')setCurl(0)});
+addEventListener('keyup',e=>{if(e.code==='Space'){sweeping=false;
+ if(charging){charging=false;throwStone('you',aim.x,aim.y,Math.max(.18,power),curl);power=0;hud();msg('Stone away! Hold SPACE to sweep 🧹')}}});
+function setCurl(c){curl=c;$('curlL').classList.toggle('on',c<0);$('curl0').classList.toggle('on',c===0);$('curlR').classList.toggle('on',c>0)}
+$('curlL').onclick=()=>setCurl(-1);$('curl0').onclick=()=>setCurl(0);$('curlR').onclick=()=>setCurl(1);
+$('sweep').addEventListener('pointerdown',()=>sweeping=true);
+addEventListener('pointerup',()=>sweeping=false);
+$('restart').onclick=resetMatch;
+// screenshot/demo scenes: ?shot=1..4 renders a real mid-game scene
+const shot=new URLSearchParams(location.search).get('shot');
+resetMatch();
+if(shot){const S=(x,y,team,spin)=>stones.push({x,y,vx:0,vy:0,team,curl:0,spin:spin||0,touched:true,dead:false});
+ if(shot==='1'){S(230,178,'you',.6);S(262,214,'ai',2.1);S(196,232,'you',4);S(300,150,'ai',1.2);thrown={you:2,ai:2};score={you:2,ai:1};endNo=2;turn='you';state='aim';aim={x:222,y:186}}
+ if(shot==='2'){S(238,196,'ai',1);S(205,168,'you',3);S(268,240,'you',.4);thrown={you:2,ai:1};score={you:3,ai:3};endNo=3;hammer='ai';turn='you';state='aim';aim={x:238,y:196};curl=1;setCurl(1);
+  for(let i=0;i<40;i++)trail.push({x:230+Math.sin(i*.4)*22,y:800-i*11,a:.5})}
+ if(shot==='3'){S(226,184,'you',.9);S(252,206,'ai',2.8);S(188,150,'ai',5);S(286,178,'you',1.7);S(230,262,'you',.2);S(170,220,'ai',3.9);
+  thrown={you:3,ai:3};score={you:5,ai:4};endNo=4;turn='you';state='aim';aim={x:226,y:184}}
+ if(shot==='4'){S(232,188,'you',1.4);S(258,222,'ai',.7);score={you:7,ai:5};endNo=4;ended=true;state='over'}
+ msg(shot==='4'?'🏆 You win the Aurora Cup 7–5!':'Your throw — aim for the button!');hud()}
+requestAnimationFrame(loop);
+</script></body></html>
